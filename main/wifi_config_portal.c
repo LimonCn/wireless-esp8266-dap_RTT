@@ -39,7 +39,7 @@ static const char INDEX_HTML[] =
 "</style></head><body><div class='card'>"
 "<h2>Wireless-DAP Wi-Fi Setup</h2>"
 "<label>Найденные сети (2.4 ГГц)</label>"
-"<select id='nets' onchange="document.getElementById('ssid').value=this.value">"
+"<select id='nets' onchange=\"document.getElementById('ssid').value=this.value\">"
 "<option value=''>Нажмите 'Сканировать сети'...</option></select>"
 "<button type='button' class='sec' onclick='scanNets()'>Сканировать сети</button>"
 "<form method='POST' action='/save'>"
@@ -53,7 +53,7 @@ static const char INDEX_HTML[] =
 "function scanNets(){"
 "var s=document.getElementById('nets');s.innerHTML='<option>Поиск сетей...</option>';"
 "fetch('/scan').then(r=>r.json()).then(arr=>{"
-"s.innerHTML='<option value="">-- Выберите сеть --</option>';"
+"s.innerHTML='<option value=\"\">-- Выберите сеть --</option>';"
 "arr.forEach(n=>{var o=document.createElement('option');o.value=n.ssid;o.text=n.ssid+' ('+n.rssi+' dBm)';s.appendChild(o);});"
 "}).catch(()=>{s.innerHTML='<option>Ошибка сканирования</option>';});"
 "}"
@@ -119,7 +119,6 @@ static esp_err_t scan_get_handler(httpd_req_t *req) {
     bool first = true;
     for (int i = 0; i < ap_count; i++) {
         if (ap_list[i].ssid[0] == 0) continue;
-        // Экранируем кавычки в SSID
         char safe_ssid[64] = {0};
         int k = 0;
         for (int c = 0; ap_list[i].ssid[c] && k < 60; c++) {
@@ -184,11 +183,6 @@ static void start_config_webserver(void) {
 }
 
 // === CLI-КОНСОЛЬ ЧЕРЕЗ COM-ПОРТ (stdin/stdout) ===
-// Поддерживаемые команды:
-//   wifi <ssid> <password>  - сохранить Wi-Fi и перезагрузить
-//   status                  - показать текущий статус, SSID и IP
-//   portal                  - принудительно включить AP + Web-портал
-//   reboot                  - перезагрузить плату
 static void wifi_cli_task(void *arg) {
     char line[128];
     int idx = 0;
@@ -236,7 +230,7 @@ static void wifi_cli_task(void *arg) {
             } else {
                 printf("[CLI] Unknown command. Use: wifi <ssid> <pass> | status | portal | reboot\r\n");
             }
-        } else if (c == 8 || c == 127) { // Backspace
+        } else if (c == 8 || c == 127) {
             if (idx > 0) {
                 idx--;
                 printf("\b \b");
@@ -272,7 +266,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 static void start_ap_mode(void) {
     ESP_LOGW(TAG, "Starting Setup AP: Wireless-DAP-Setup (192.168.4.1)");
     esp_wifi_stop();
-    // Режим APSTA нужен, чтобы работал сканер /scan при активной точке доступа
     esp_wifi_set_mode(WIFI_MODE_APSTA);
 
     wifi_config_t ap_cfg = {
@@ -300,7 +293,6 @@ void wifi_portal_init(void) {
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-    // Запускаем фоновую CLI-консоль в COM-порту
     xTaskCreate(wifi_cli_task, "wifi_cli", 3072, NULL, 3, NULL);
 
     gpio_config_t io_conf = {
