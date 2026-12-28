@@ -10,14 +10,28 @@
 static const char *TAG = "RTT_TELNET";
 SemaphoreHandle_t g_swd_mutex = NULL;
 
-// Команды DAP_Transfer (CMSIS-DAP)
+// Команды DAP_Transfer (если не определены в DAP.h)
+#ifndef DAP_PORT_SWD
 #define DAP_PORT_SWD        1U
-#define DP_ABORT            0x00
-#define DP_CTRL_STAT        0x04
-#define DP_SELECT           0x08
-#define AP_CSW              0x00
-#define AP_TAR              0x04
-#define AP_DRW              0x0C
+#endif
+#ifndef DP_ABORT
+#define DP_ABORT            0x00U
+#endif
+#ifndef DP_CTRL_STAT
+#define DP_CTRL_STAT        0x04U
+#endif
+#ifndef DP_SELECT
+#define DP_SELECT           0x08U
+#endif
+#ifndef AP_CSW
+#define AP_CSW              0x00U
+#endif
+#ifndef AP_TAR
+#define AP_TAR              0x04U
+#endif
+#ifndef AP_DRW
+#define AP_DRW              0x0CU
+#endif
 
 // Структура заголовка SEGGER_RTT_CB
 typedef struct __attribute__((packed)) {
