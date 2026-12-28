@@ -329,7 +329,7 @@ static void wifi_cli_task(void *arg) {
 
     char line[128];
     int idx = 0;
-    const char *banner = "\r\n[CLI] Ready. Commands: wifi <ssid> <pass> | status | portal | reboot\r\n> ";
+    const char *banner = "\r\n[CLI] Ready. Type 'help' for commands.\r\n> ";
     usb_serial_jtag_write_bytes((const uint8_t *)banner, strlen(banner), pdMS_TO_TICKS(100));
 
     while (1) {
@@ -343,7 +343,41 @@ static void wifi_cli_task(void *arg) {
             idx = 0;
             usb_serial_jtag_write_bytes((const uint8_t *)"\r\n", 2, pdMS_TO_TICKS(50));
 
-            if (strncmp(line, "wifi ", 5) == 0) {
+            if (strcmp(line, "help") == 0 || strcmp(line, "?") == 0) {
+                const char *help_msg =
+                    "--- Wireless DAP CLI Help ---\r\n"
+                    "  wifi <ssid> <pass>  - Save Wi-Fi credentials & reboot\r\n"
+                    "  scan                - Scan available 2.4 GHz Wi-Fi networks\r\n"
+                    "  status              - Show current mode, SSID and IP\r\n"
+                    "  portal              - Reset Wi-Fi & start Setup AP (192.168.4.1)\r\n"
+                    "  reboot              - Restart ESP32-C3\r\n"
+                    "  help | ?            - Show this help message\r\n"
+                    "  Ports: elaphureLink=3240, RTT Telnet=9090, Web=80\r\n"
+                    "  SWD (ESP32-C3): SWCLK=IO6, SWDIO=IO7, nRESET=IO5\r\n> ";
+                usb_serial_jtag_write_bytes((const uint8_t *)help_msg, strlen(help_msg), pdMS_TO_TICKS(100));
+            } else if (strcmp(line, "scan") == 0) {
+                const char *sc_msg = "[CLI] Scanning Wi-Fi networks...\r\n";
+                usb_serial_jtag_write_bytes((const uint8_t *)sc_msg, strlen(sc_msg), pdMS_TO_TICKS(100));
+
+                wifi_scan_config_t scan_cfg = { .show_hidden = false };
+                if (esp_wifi_scan_start(&scan_cfg, true) == ESP_OK) {
+                    uint16_t ap_num = 15;
+                    wifi_ap_record_t ap_records[15];
+                    esp_wifi_scan_get_ap_records(&ap_num, ap_records);
+
+                    for (int i = 0; i < ap_num; i++) {
+                        if (strlen((char *)ap_records[i].ssid) == 0) continue;
+                        char item[80];
+                        int n = snprintf(item, sizeof(item), "  %2d) %-32s (%d dBm)\r\n",
+                                         i + 1, (char *)ap_records[i].ssid, ap_records[i].rssi);
+                        usb_serial_jtag_write_bytes((const uint8_t *)item, n, pdMS_TO_TICKS(100));
+                    }
+                    usb_serial_jtag_write_bytes((const uint8_t *)"> ", 2, pdMS_TO_TICKS(50));
+                } else {
+                    const char *err_msg = "[CLI] Scan failed.\r\n> ";
+                    usb_serial_jtag_write_bytes((const uint8_t *)err_msg, strlen(err_msg), pdMS_TO_TICKS(100));
+                }
+            } else if (strncmp(line, "wifi ", 5) == 0) {
                 char *p = line + 5;
                 while (*p == ' ') p++;
                 char *space = strchr(p, ' ');
@@ -361,7 +395,7 @@ static void wifi_cli_task(void *arg) {
                 vTaskDelay(pdMS_TO_TICKS(500));
                 esp_restart();
             } else if (strcmp(line, "status") == 0) {
-                char msg[96];
+                char msg[128];
                 int n = snprintf(msg, sizeof(msg), "[CLI] Mode: %s | SSID: '%s' | IP: %s\r\n> ",
                                  s_is_ap_mode ? "AP" : "STA", s_saved_ssid, s_current_ip);
                 usb_serial_jtag_write_bytes((const uint8_t *)msg, n, pdMS_TO_TICKS(100));
@@ -374,7 +408,7 @@ static void wifi_cli_task(void *arg) {
             } else if (strcmp(line, "reboot") == 0) {
                 esp_restart();
             } else {
-                const char *msg = "[CLI] Unknown command.\r\n> ";
+                const char *msg = "[CLI] Unknown command. Type 'help'.\r\n> ";
                 usb_serial_jtag_write_bytes((const uint8_t *)msg, strlen(msg), pdMS_TO_TICKS(100));
             }
         } else if (ch == 8 || ch == 127) {
