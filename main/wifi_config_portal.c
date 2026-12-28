@@ -14,6 +14,8 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "driver/gpio.h"
+#include "driver/usb_serial_jtag.h"
+
 
 static const char *TAG = "WIFI_PORTAL";
 static EventGroupHandle_t s_wifi_ev;
@@ -184,21 +186,29 @@ static void start_config_webserver(void) {
 
 // === CLI-КОНСОЛЬ ЧЕРЕЗ COM-ПОРТ (stdin/stdout) ===
 static void wifi_cli_task(void *arg) {
+    // Устанавливаем аппаратный драйвер USB-Serial/JTAG для приёма байтов от ПК
+    usb_serial_jtag_driver_config_t usb_cfg = {
+        .rx_buffer_size = 256,
+        .tx_buffer_size = 256,
+    };
+    usb_serial_jtag_driver_install(&usb_cfg);
+
     char line[128];
     int idx = 0;
-    printf("\r\n[CLI] Ready. Commands: wifi <ssid> <pass> | status | portal | reboot\r\n");
+    const char *banner = "\r\n[CLI] Ready. Commands: wifi <ssid> <pass> | status | portal | reboot\r\n> ";
+    usb_serial_jtag_write_bytes((const uint8_t *)banner, strlen(banner), pdMS_TO_TICKS(100));
 
     while (1) {
-        int c = getchar();
-        if (c == EOF) {
-            vTaskDelay(pdMS_TO_TICKS(50));
-            continue;
-        }
-        if (c == '\r' || c == '\n') {
+        uint8_t ch;
+        // Читаем по 1 байту напрямую из буфера USB-JTAG
+        int len = usb_serial_jtag_read_bytes(&ch, 1, pdMS_TO_TICKS(50));
+        if (len <= 0) continue;
+
+        if (ch == '\r' || ch == '\n') {
             if (idx == 0) continue;
             line[idx] = '\0';
             idx = 0;
-            printf("\r\n");
+            usb_serial_jtag_write_bytes((const uint8_t *)"\r\n", 2, pdMS_TO_TICKS(50));
 
             if (strncmp(line, "wifi ", 5) == 0) {
                 char *p = line + 5;
@@ -209,38 +219,43 @@ static void wifi_cli_task(void *arg) {
                     char *pass = space + 1;
                     while (*pass == ' ') pass++;
                     save_wifi_nvs(p, pass);
-                    printf("[CLI] Saved SSID='%s'. Rebooting...\r\n", p);
-                    vTaskDelay(pdMS_TO_TICKS(500));
-                    esp_restart();
                 } else {
                     save_wifi_nvs(p, "");
-                    printf("[CLI] Saved open SSID='%s'. Rebooting...\r\n", p);
-                    vTaskDelay(pdMS_TO_TICKS(500));
-                    esp_restart();
                 }
+                char msg[96];
+                int n = snprintf(msg, sizeof(msg), "[CLI] Saved SSID='%s'. Rebooting...\r\n", p);
+                usb_serial_jtag_write_bytes((const uint8_t *)msg, n, pdMS_TO_TICKS(100));
+                vTaskDelay(pdMS_TO_TICKS(500));
+                esp_restart();
             } else if (strcmp(line, "status") == 0) {
-                printf("[CLI] Saved SSID: '%s' | IP: %s\r\n", s_saved_ssid, s_current_ip);
+                char msg[96];
+                int n = snprintf(msg, sizeof(msg), "[CLI] Saved SSID: '%s' | IP: %s\r\n> ", s_saved_ssid, s_current_ip);
+                usb_serial_jtag_write_bytes((const uint8_t *)msg, n, pdMS_TO_TICKS(100));
             } else if (strcmp(line, "portal") == 0) {
-                printf("[CLI] Clearing SSID and starting Web Portal...\r\n");
+                const char *msg = "[CLI] Starting Web Portal...\r\n";
+                usb_serial_jtag_write_bytes((const uint8_t *)msg, strlen(msg), pdMS_TO_TICKS(100));
                 save_wifi_nvs("", "");
                 vTaskDelay(pdMS_TO_TICKS(300));
                 esp_restart();
             } else if (strcmp(line, "reboot") == 0) {
                 esp_restart();
             } else {
-                printf("[CLI] Unknown command. Use: wifi <ssid> <pass> | status | portal | reboot\r\n");
+                const char *msg = "[CLI] Unknown command.\r\n> ";
+                usb_serial_jtag_write_bytes((const uint8_t *)msg, strlen(msg), pdMS_TO_TICKS(100));
             }
-        } else if (c == 8 || c == 127) {
+        } else if (ch == 8 || ch == 127) { // Backspace
             if (idx > 0) {
                 idx--;
-                printf("\b \b");
+                usb_serial_jtag_write_bytes((const uint8_t *)"\b \b", 3, pdMS_TO_TICKS(50));
             }
-        } else if (idx + 1 < sizeof(line) && isprint(c)) {
-            line[idx++] = (char)c;
-            putchar(c);
+        } else if (idx + 1 < sizeof(line) && isprint(ch)) {
+            line[idx++] = (char)ch;
+            // Мгновенно возвращаем символ обратно в Tera Term (эхо)
+            usb_serial_jtag_write_bytes(&ch, 1, pdMS_TO_TICKS(50));
         }
     }
 }
+
 
 static int s_retry_num = 0;
 
