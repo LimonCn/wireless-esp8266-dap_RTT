@@ -1,0 +1,209 @@
+#include "main/wifi_config_portal.h"
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/event_groups.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_http_server.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "driver/gpio.h"
+
+static const char *TAG = "WIFI_PORTAL";
+static EventGroupHandle_t s_wifi_ev;
+#define WIFI_CONNECTED_BIT BIT0
+#define WIFI_FAIL_BIT      BIT1
+
+// HTML-страница настройки Wi-Fi (сразу с выбором сети и пароля)
+static const char INDEX_HTML[] =
+"<!DOCTYPE html><html><head><meta charset='utf-8'>"
+"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+"<title>Wireless-DAP Wi-Fi</title>"
+"<style>"
+"body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;justify-content:center;padding:24px}"
+".card{background:#1e293b;padding:24px;border-radius:12px;width:100%;max-width:360px;box-shadow:0 10px 25px rgba(0,0,0,.3)}"
+"h2{margin-top:0;color:#38bdf8;font-size:20px}"
+"label{display:block;margin:12px 0 4px;font-size:14px;color:#94a3b8}"
+"input{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:15px}"
+"button{width:100%;margin-top:20px;padding:12px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-size:16px;font-weight:bold;cursor:pointer}"
+"button:hover{background:#0369a1}"
+"</style></head><body><div class='card'>"
+"<h2>Wireless-DAP Wi-Fi Setup</h2>"
+"<form method='POST' action='/save'>"
+"<label>Имя сети Wi-Fi (SSID, 2.4 ГГц)</label>"
+"<input name='ssid' maxlength='31' required placeholder='Например: HomeWiFi'>"
+"<label>Пароль (минимум 8 символов)</label>"
+"<input name='pass' type='password' maxlength='63' placeholder='********'>"
+"<button type='submit'>Сохранить и перезагрузить</button>"
+"</form></div></body></html>";
+
+// Декодирование URL-параметров (%20, + и т.д.)
+static void url_decode(char *dst, const char *src, size_t dst_size) {
+    size_t i = 0, j = 0;
+    while (src[i] && j + 1 < dst_size) {
+        if (src[i] == '+') {
+            dst[j++] = ' ';
+            i++;
+        } else if (src[i] == '%' && src[i + 1] && src[i + 2]) {
+            char hex[3] = { src[i + 1], src[i + 2], 0 };
+            dst[j++] = (char)strtol(hex, NULL, 16);
+            i += 3;
+        } else {
+            dst[j++] = src[i++];
+        }
+    }
+    dst[j] = '\0';
+}
+
+static esp_err_t root_get_handler(httpd_req_t *req) {
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_send(req, INDEX_HTML, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+static esp_err_t save_post_handler(httpd_req_t *req) {
+    char buf[256] = {0};
+    int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
+    if (len <= 0) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    char raw_ssid[64] = {0}, raw_pass[128] = {0};
+    char ssid[32] = {0}, pass[64] = {0};
+
+    httpd_query_key_value(buf, "ssid", raw_ssid, sizeof(raw_ssid));
+    httpd_query_key_value(buf, "pass", raw_pass, sizeof(raw_pass));
+    url_decode(ssid, raw_ssid, sizeof(ssid));
+    url_decode(pass, raw_pass, sizeof(pass));
+
+    nvs_handle_t nvs;
+    if (nvs_open("wifi_cfg", NVS_READWRITE, &nvs) == ESP_OK) {
+        nvs_set_str(nvs, "ssid", ssid);
+        nvs_set_str(nvs, "pass", pass);
+        nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+
+    const char *ok_page =
+        "<html><head><meta charset='utf-8'></head><body style='background:#0f172a;color:#38bdf8;font-family:sans-serif;text-align:center;padding:40px'>"
+        "<h2>Сохранено! Перезагружаю отладчик...</h2></body></html>";
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_send(req, ok_page, HTTPD_RESP_USE_STRLEN);
+
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
+    return ESP_OK;
+}
+
+static void start_config_webserver(void) {
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    httpd_handle_t server = NULL;
+    if (httpd_start(&server, &config) == ESP_OK) {
+        httpd_uri_t root_uri = { .uri = "/", .method = HTTP_GET, .handler = root_get_handler };
+        httpd_uri_t save_uri = { .uri = "/save", .method = HTTP_POST, .handler = save_post_handler };
+        httpd_register_uri_handler(server, &root_uri);
+        httpd_register_uri_handler(server, &save_uri);
+    }
+}
+
+static int s_retry_num = 0;
+
+static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (s_retry_num < 5) {
+            s_retry_num++;
+            esp_wifi_connect();
+        } else {
+            xEventGroupSetBits(s_wifi_ev, WIFI_FAIL_BIT);
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
+        ESP_LOGI(TAG, "Connected! IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        s_retry_num = 0;
+        xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT);
+    }
+}
+
+static void start_ap_mode(void) {
+    ESP_LOGW(TAG, "Starting Setup AP: Wireless-DAP-Setup (192.168.4.1)");
+    esp_wifi_stop();
+    esp_wifi_set_mode(WIFI_MODE_AP);
+
+    wifi_config_t ap_cfg = {
+        .ap = {
+            .ssid = "Wireless-DAP-Setup",
+            .ssid_len = 18,
+            .channel = 1,
+            .password = "12345678",
+            .max_connection = 2,
+            .authmode = WIFI_AUTH_WPA2_PSK
+        }
+    };
+    esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+    esp_wifi_start();
+    start_config_webserver();
+}
+
+void wifi_portal_init(void) {
+    s_wifi_ev = xEventGroupCreate();
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+    esp_netif_create_default_wifi_ap();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+
+    // Настройка кнопки BOOT (GPIO9) для принудительного сброса в режим настройки
+    gpio_config_t io_conf = {
+        .pin_bit_mask = (1ULL << GPIO_NUM_9),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&io_conf);
+
+    char ssid[32] = {0};
+    char pass[64] = {0};
+    bool has_saved = false;
+
+    nvs_handle_t nvs;
+    if (nvs_open("wifi_cfg", NVS_READONLY, &nvs) == ESP_OK) {
+        size_t s_len = sizeof(ssid), p_len = sizeof(pass);
+        if (nvs_get_str(nvs, "ssid", ssid, &s_len) == ESP_OK && strlen(ssid) > 0) {
+            nvs_get_str(nvs, "pass", pass, &p_len);
+            has_saved = true;
+        }
+        nvs_close(nvs);
+    }
+
+    // Если при старте зажата кнопка BOOT (GPIO9) или нет сохранённого Wi-Fi — включаем веб-портал
+    if (gpio_get_level(GPIO_NUM_9) == 0 || !has_saved) {
+        start_ap_mode();
+        return;
+    }
+
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL));
+
+    wifi_config_t sta_cfg = {0};
+    strncpy((char *)sta_cfg.sta.ssid, ssid, sizeof(sta_cfg.sta.ssid));
+    strncpy((char *)sta_cfg.sta.password, pass, sizeof(sta_cfg.sta.password));
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    EventBits_t bits = xEventGroupWaitBits(s_wifi_ev, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
+    if (!(bits & WIFI_CONNECTED_BIT)) {
+        // Не удалось подключиться за 10 сек -> поднимаем точку доступа для настройки
+        start_ap_mode();
+    }
+}
