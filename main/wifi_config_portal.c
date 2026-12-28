@@ -17,6 +17,8 @@
 #include "esp_ota_ops.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
+#include "main/swd_flasher.h"
+
 
 static const char *TAG = "WIFI_PORTAL";
 #define BOOT_BTN_GPIO       GPIO_NUM_9
@@ -29,7 +31,6 @@ static char s_saved_ssid[33] = {0};
 static char s_saved_pass[65] = {0};
 static char s_current_ip[20] = "192.168.4.1";
 static bool s_is_ap_mode = false;
-
 static const char INDEX_HTML[] =
 "<!DOCTYPE html><html><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -48,7 +49,7 @@ static const char INDEX_HTML[] =
 "th,td{border:1px solid #30363d;padding:6px 8px;text-align:left}"
 "th{background:#161b22;color:#8b949e}"
 ".badge{display:inline-block;padding:2px 6px;border-radius:4px;background:#1f6feb;font-size:12px;font-weight:bold}"
-"#ota_st{margin-top:10px;font-size:13px;color:#58a6ff}"
+"#ota_st,#swd_st{margin-top:10px;font-size:13px;color:#58a6ff}"
 "</style></head><body>"
 
 "<div class='card'>"
@@ -63,15 +64,31 @@ static const char INDEX_HTML[] =
 "</form></div>"
 
 "<div class='card'>"
-"<h2>2. Обновление прошивки по Wi-Fi (OTA)</h2>"
+"<h2>2. Обновление прошивки отладчика (Web OTA)</h2>"
 "<p style='font-size:13px;color:#8b949e;margin:0 0 10px'>Выберите скомпилированный файл приложения (<b>wireless_esp_dap_app.bin</b>, не full.bin):</p>"
 "<input type='file' id='fw' accept='.bin'>"
-"<button type='button' class='btn-sec' onclick='uploadOTA()'>Загрузить и обновить</button>"
+"<button type='button' class='btn-sec' onclick='uploadOTA()'>Загрузить и обновить отладчик</button>"
 "<div id='ota_st'></div>"
 "</div>"
 
 "<div class='card'>"
-"<h2>3. Памятка по подключению (LuatOS ESP32-C3)</h2>"
+"<h2>3. Прошивка целевого МК по SWD</h2>"
+"<button type='button' class='btn-sec' onclick='probeSwd()'>Проверить связь с чипом (Read DPIDR)</button>"
+"<div id='swd_id' style='margin:6px 0;font-size:13px;color:#8b949e'></div>"
+"<label>Семейство микроконтроллера:</label>"
+"<select id='prof'>"
+"<option value='0'>STM32F1 / GD32F1 / APM32 / HK32 / AT32 (до 128 КБ, 16-bit)</option>"
+"<option value='1'>STM32F1-F3 / GD32F1-F3 / APM32 / AT32 (256-512 КБ, 16-bit)</option>"
+"<option value='2'>Nationstech N32G45x / N32G43x / N32L40x (32-bit)</option>"
+"</select>"
+"<label>Файл прошивки целевого МК (.bin, адрес 0x08000000):</label>"
+"<input type='file' id='tfw' accept='.bin'>"
+"<button type='button' onclick='flashTarget()'>Стереть и прошить целевой МК</button>"
+"<div id='swd_st'></div>"
+"</div>"
+
+"<div class='card'>"
+"<h2>4. Памятка по подключению (LuatOS ESP32-C3)</h2>"
 "<table>"
 "<tr><th>Сигнал</th><th>Пин ESP32-C3</th><th>Назначение</th></tr>"
 "<tr><td><span class='badge'>SWCLK</span> / TCK</td><td><b>IO6</b></td><td>Тактовый сигнал (обязательно)</td></tr>"
@@ -106,7 +123,25 @@ static const char INDEX_HTML[] =
 "xhr.onerror=function(){st.innerText='Ошибка передачи по сети!';};"
 "xhr.send(f);"
 "}"
+"function probeSwd(){"
+"let d=document.getElementById('swd_id');d.innerText='Опрос SWD...';"
+"fetch('/swd_probe').then(r=>r.text()).then(t=>{d.innerText=t;}).catch(()=>{d.innerText='Ошибка запроса';});"
+"}"
+"function flashTarget(){"
+"let f=document.getElementById('tfw').files[0];"
+"let p=document.getElementById('prof').value;"
+"let st=document.getElementById('swd_st');"
+"if(!f){st.innerText='Выберите .bin файл прошивки!';return;}"
+"st.innerText='Стирание страниц и запись по SWD...';"
+"let xhr=new XMLHttpRequest();"
+"xhr.open('POST','/swd_flash?prof='+p,true);"
+"xhr.upload.onprogress=function(e){if(e.lengthComputable){let pct=Math.round((e.loaded/e.total)*100);st.innerText='Передача: '+pct+'%';}};"
+"xhr.onload=function(){st.innerText=xhr.responseText;};"
+"xhr.onerror=function(){st.innerText='Ошибка сети!';};"
+"xhr.send(f);"
+"}"
 "</script></body></html>";
+
 
 static void url_decode(char *dst, const char *src) {
     char a, b;
@@ -265,6 +300,71 @@ static esp_err_t ota_post_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
+
+static esp_err_t swd_probe_get_handler(httpd_req_t *req) {
+    uint32_t dpidr = 0;
+    char resp[80];
+    if (swd_flasher_probe(&dpidr)) {
+        snprintf(resp, sizeof(resp), "Чип обнаружен! DPIDR = 0x%08lX", (unsigned long)dpidr);
+    } else {
+        snprintf(resp, sizeof(resp), "Нет ответа по SWD (проверьте IO6/IO7/GND/питание)");
+    }
+    return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t swd_flash_post_handler(httpd_req_t *req) {
+    char q[32] = {0};
+    swd_flash_profile_t prof = SWD_PROFILE_1KB_16BIT;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        char val[8] = {0};
+        if (httpd_query_key_value(q, "prof", val, sizeof(val)) == ESP_OK) {
+            int p = atoi(val);
+            if (p >= 0 && p <= 2) prof = (swd_flash_profile_t)p;
+        }
+    }
+
+    if (req->content_len <= 0 || req->content_len > 512 * 1024) {
+        return httpd_resp_send(req, "Некорректный размер .bin файла (до 512 КБ)!", HTTPD_RESP_USE_STRLEN);
+    }
+
+    static swd_flash_ctx_t ctx;
+    if (!swd_flasher_begin(&ctx, prof, (uint32_t)req->content_len)) {
+        return httpd_resp_send(req, ctx.error, HTTPD_RESP_USE_STRLEN);
+    }
+
+    uint8_t *buf = malloc(1024);
+    if (!buf) {
+        swd_flasher_abort(&ctx);
+        return httpd_resp_send_500(req);
+    }
+
+    int remaining = req->content_len;
+    bool ok = true;
+    while (remaining > 0) {
+        int to_read = (remaining > 1024) ? 1024 : remaining;
+        int r = httpd_req_recv(req, (char *)buf, to_read);
+        if (r <= 0 || !swd_flasher_write(&ctx, buf, (size_t)r)) {
+            ok = false;
+            break;
+        }
+        remaining -= r;
+    }
+    free(buf);
+
+    if (!ok) {
+        swd_flasher_abort(&ctx);
+        return httpd_resp_send(req, ctx.error[0] ? ctx.error : "Сбой при записи Flash!", HTTPD_RESP_USE_STRLEN);
+    }
+
+    swd_flasher_finish(&ctx);
+    char done_msg[128];
+    snprintf(done_msg, sizeof(done_msg),
+             "Готово! Стерто страниц: %lu, записано: %lu байт (DPIDR=0x%08lX). МК перезапущен!",
+             (unsigned long)ctx.erased_pages, (unsigned long)ctx.bytes_written, (unsigned long)ctx.dpidr);
+    return httpd_resp_send(req, done_msg, HTTPD_RESP_USE_STRLEN);
+}
+
+
 static void start_webserver(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 6144;
@@ -274,10 +374,17 @@ static void start_webserver(void) {
         httpd_uri_t u_scan = { .uri = "/scan", .method = HTTP_GET,  .handler = scan_get_handler };
         httpd_uri_t u_save = { .uri = "/save", .method = HTTP_POST, .handler = save_post_handler };
         httpd_uri_t u_ota  = { .uri = "/ota",  .method = HTTP_POST, .handler = ota_post_handler };
+        httpd_uri_t u_probe = { .uri = "/swd_probe", .method = HTTP_GET,  .handler = swd_probe_get_handler };
+        httpd_uri_t u_flash = { .uri = "/swd_flash", .method = HTTP_POST, .handler = swd_flash_post_handler };
+
         httpd_register_uri_handler(server, &u_root);
         httpd_register_uri_handler(server, &u_scan);
         httpd_register_uri_handler(server, &u_save);
         httpd_register_uri_handler(server, &u_ota);
+
+        httpd_register_uri_handler(server, &u_probe);
+        httpd_register_uri_handler(server, &u_flash);
+
         ESP_LOGI(TAG, "Web interface started on http://%s/", s_current_ip);
     }
 }
