@@ -45,6 +45,9 @@ static const char INDEX_HTML[] =
 "button:hover{background:#2ea043}"
 ".btn-sec{background:#1f6feb;margin-top:6px}"
 ".btn-sec:hover{background:#388bfd}"
+".btn-warn{background:#9e6a03;margin-top:6px}"
+".btn-warn:hover{background:#bb8009}"
+".row{display:flex;gap:8px}"
 "table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}"
 "th,td{border:1px solid #30363d;padding:6px 8px;text-align:left}"
 "th{background:#161b22;color:#8b949e}"
@@ -72,9 +75,12 @@ static const char INDEX_HTML[] =
 "</div>"
 
 "<div class='card'>"
-"<h2>3. Прошивка целевого МК по SWD</h2>"
-"<button type='button' class='btn-sec' onclick='probeSwd()'>Проверить связь с чипом (Read DPIDR)</button>"
-"<div id='swd_id' style='margin:6px 0;font-size:13px;color:#8b949e'></div>"
+"<h2>3. Диагностика и прошивка МК по SWD</h2>"
+"<div class='row'>"
+"<button type='button' class='btn-sec' onclick='probeSwd()'>Опросить МК по SWD</button>"
+"<button type='button' class='btn-warn' onclick='resetSwd()'>Сбросить МК (nRESET)</button>"
+"</div>"
+"<div id='swd_id' style='margin:6px 0;font-size:13px'></div>"
 "<label>Семейство микроконтроллера:</label>"
 "<select id='prof'>"
 "<option value='0'>STM32F1 / GD32F1 / APM32 / HK32 / AT32 (до 128 КБ, 16-bit)</option>"
@@ -124,8 +130,12 @@ static const char INDEX_HTML[] =
 "xhr.send(f);"
 "}"
 "function probeSwd(){"
-"let d=document.getElementById('swd_id');d.innerText='Опрос SWD...';"
-"fetch('/swd_probe').then(r=>r.text()).then(t=>{d.innerText=t;}).catch(()=>{d.innerText='Ошибка запроса';});"
+"let d=document.getElementById('swd_id');d.innerHTML='<span style=\"color:#8b949e\">Опрос SWD...</span>';"
+"fetch('/swd_probe').then(r=>r.text()).then(t=>{d.innerHTML=t;}).catch(()=>{d.innerText='Ошибка запроса';});"
+"}"
+"function resetSwd(){"
+"let d=document.getElementById('swd_id');d.innerHTML='<span style=\"color:#8b949e\">Сброс МК (nRESET)...</span>';"
+"fetch('/swd_reset').then(r=>r.text()).then(t=>{d.innerHTML='<span style=\"color:#3fb950\">'+t+'</span>';}).catch(()=>{d.innerText='Ошибка сброса';});"
 "}"
 "function flashTarget(){"
 "let f=document.getElementById('tfw').files[0];"
@@ -141,6 +151,7 @@ static const char INDEX_HTML[] =
 "xhr.send(f);"
 "}"
 "</script></body></html>";
+
 
 
 static void url_decode(char *dst, const char *src) {
@@ -601,3 +612,17 @@ void wifi_portal_init(void) {
 
     start_webserver();
 }
+
+
+static esp_err_t swd_reset_get_handler(httpd_req_t *req) {
+    if (g_swd_mutex) xSemaphoreTake(g_swd_mutex, portMAX_DELAY);
+    gpio_reset_pin(GPIO_NUM_5);
+    gpio_set_direction(GPIO_NUM_5, GPIO_MODE_OUTPUT);
+    gpio_set_level(GPIO_NUM_5, 0);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    gpio_set_level(GPIO_NUM_5, 1);
+    gpio_set_direction(GPIO_NUM_5, GPIO_MODE_INPUT); // Возвращаем в Z-состояние
+    if (g_swd_mutex) xSemaphoreGive(g_swd_mutex);
+    return httpd_resp_send(req, "Аппаратный сброс (nRESET / IO5) выполнен!", HTTPD_RESP_USE_STRLEN);
+}
+
