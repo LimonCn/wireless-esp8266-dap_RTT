@@ -436,7 +436,7 @@ void wifi_portal_init(void) {
     esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL, NULL);
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL, NULL);
 
-    xTaskCreate(wifi_cli_task, "wifi_cli", 3072, NULL, 3, NULL);
+    xTaskCreate(wifi_cli_task, "wifi_cli", 4096, NULL, 3, NULL);
 
     gpio_reset_pin(BOOT_BTN_GPIO);
     gpio_set_direction(BOOT_BTN_GPIO, GPIO_MODE_INPUT);
