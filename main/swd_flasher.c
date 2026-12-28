@@ -6,7 +6,7 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "components/DAP/include/DAP.h"
-#include "main/rtt_telnet.h"
+
 
 
 static const char *TAG = "SWD_FLASHER";
