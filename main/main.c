@@ -40,6 +40,9 @@
 
 #include "mdns.h"
 
+#include "rtt_telnet.h"
+
+
 extern void DAP_Setup(void);
 extern void DAP_Thread(void *argument);
 extern void SWO_Thread();
@@ -111,6 +114,10 @@ void app_main() {
     mdns_setup();
 #endif
 
+ // >>> ДОБАВИТЬ ЭТОТ БЛОК >>>
+    // Запуск Telnet-сервера SEGGER RTT (порт 9090, поиск в RAM 0x20000000..0x20005000)
+    rtt_telnet_start(9090, 0x20000000, 0x5000);
+    // <<< КОНЕЦ ВСТАВКИ <<<   
 
 #ifdef CONFIG_USE_OTA
     co_handle_t handle;
