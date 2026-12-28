@@ -18,6 +18,8 @@
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
 #include "main/swd_flasher.h"
+#include "main/rtt_telnet.h"
+
 
 
 static const char *TAG = "WIFI_PORTAL";
@@ -410,24 +412,26 @@ static void start_webserver(void) {
     config.stack_size = 6144;
     httpd_handle_t server = NULL;
     if (httpd_start(&server, &config) == ESP_OK) {
-        httpd_uri_t u_root = { .uri = "/",     .method = HTTP_GET,  .handler = root_get_handler };
-        httpd_uri_t u_scan = { .uri = "/scan", .method = HTTP_GET,  .handler = scan_get_handler };
-        httpd_uri_t u_save = { .uri = "/save", .method = HTTP_POST, .handler = save_post_handler };
-        httpd_uri_t u_ota  = { .uri = "/ota",  .method = HTTP_POST, .handler = ota_post_handler };
+        httpd_uri_t u_root  = { .uri = "/",          .method = HTTP_GET,  .handler = root_get_handler };
+        httpd_uri_t u_scan  = { .uri = "/scan",      .method = HTTP_GET,  .handler = scan_get_handler };
+        httpd_uri_t u_save  = { .uri = "/save",      .method = HTTP_POST, .handler = save_post_handler };
+        httpd_uri_t u_ota   = { .uri = "/ota",       .method = HTTP_POST, .handler = ota_post_handler };
         httpd_uri_t u_probe = { .uri = "/swd_probe", .method = HTTP_GET,  .handler = swd_probe_get_handler };
+        httpd_uri_t u_rst   = { .uri = "/swd_reset", .method = HTTP_GET,  .handler = swd_reset_get_handler };
         httpd_uri_t u_flash = { .uri = "/swd_flash", .method = HTTP_POST, .handler = swd_flash_post_handler };
 
         httpd_register_uri_handler(server, &u_root);
         httpd_register_uri_handler(server, &u_scan);
         httpd_register_uri_handler(server, &u_save);
         httpd_register_uri_handler(server, &u_ota);
-
         httpd_register_uri_handler(server, &u_probe);
+        httpd_register_uri_handler(server, &u_rst);
         httpd_register_uri_handler(server, &u_flash);
 
         ESP_LOGI(TAG, "Web interface started on http://%s/", s_current_ip);
     }
 }
+
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
