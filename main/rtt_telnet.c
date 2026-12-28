@@ -1,12 +1,11 @@
-#include "rtt_telnet.h"
+#include "main/rtt_telnet.h"
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
 #include <fcntl.h>
 #include "esp_log.h"
 #include "lwip/sockets.h"
-#include "DAP_config.h"
-#include "DAP.h"
+#include "components/DAP/include/DAP.h"
 
 static const char *TAG = "RTT_TELNET";
 SemaphoreHandle_t g_swd_mutex = NULL;
