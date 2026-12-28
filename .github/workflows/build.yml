@@ -1,0 +1,52 @@
+name: Build ESP32-C3 LuatOS Firmware
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build_esp32c3:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup ESP-IDF v5.1.4
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.1.4
+          target: esp32c3
+
+      - name: Configure for LuatOS ESP32-C3 (DIO, 40MHz, 2MB)
+        run: |
+          cat << 'EOF' >> sdkconfig.defaults.esp32c3
+          CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+          CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+          CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+          CONFIG_ESPTOOLPY_FLASHSIZE="2MB"
+          EOF
+          idf.py set-target esp32c3
+
+      - name: Build Firmware
+        run: idf.py build
+
+      - name: Merge Full Binary (0x0)
+        run: |
+          esptool.py --chip esp32c3 merge_bin -o build/wireless_esp_dap_luatos_full.bin \
+            --flash_mode dio --flash_freq 40m --flash_size 2MB \
+            0x0 build/bootloader/bootloader.bin \
+            0x8000 build/partition_table/partition-table.bin \
+            0x10000 build/wireless_esp_dap.bin
+
+      - name: Upload Firmware Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wireless-esp-dap-esp32c3-luatos-rtt
+          path: |
+            build/wireless_esp_dap_luatos_full.bin
+            build/wireless_esp_dap.bin
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
