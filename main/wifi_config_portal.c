@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <ctype.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
@@ -19,30 +20,56 @@ static EventGroupHandle_t s_wifi_ev;
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
 
-// HTML-страница настройки Wi-Fi (сразу с выбором сети и пароля)
+static char s_current_ip[20] = "0.0.0.0";
+static char s_saved_ssid[32] = "";
+
+// HTML-страница с выпадающим списком найденных сетей (JSON /scan)
 static const char INDEX_HTML[] =
 "<!DOCTYPE html><html><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
 "<title>Wireless-DAP Wi-Fi</title>"
 "<style>"
-"body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;justify-content:center;padding:24px}"
-".card{background:#1e293b;padding:24px;border-radius:12px;width:100%;max-width:360px;box-shadow:0 10px 25px rgba(0,0,0,.3)}"
+"body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;justify-content:center;padding:20px}"
+".card{background:#1e293b;padding:24px;border-radius:12px;width:100%;max-width:380px;box-shadow:0 10px 25px rgba(0,0,0,.35)}"
 "h2{margin-top:0;color:#38bdf8;font-size:20px}"
 "label{display:block;margin:12px 0 4px;font-size:14px;color:#94a3b8}"
-"input{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:15px}"
-"button{width:100%;margin-top:20px;padding:12px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-size:16px;font-weight:bold;cursor:pointer}"
-"button:hover{background:#0369a1}"
+"select,input{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:15px}"
+"button{width:100%;margin-top:16px;padding:12px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-size:16px;font-weight:bold;cursor:pointer}"
+"button.sec{background:#334155;margin-top:8px;font-size:14px;padding:8px}"
 "</style></head><body><div class='card'>"
 "<h2>Wireless-DAP Wi-Fi Setup</h2>"
+"<label>Найденные сети (2.4 ГГц)</label>"
+"<select id='nets' onchange="document.getElementById('ssid').value=this.value">"
+"<option value=''>Нажмите 'Сканировать сети'...</option></select>"
+"<button type='button' class='sec' onclick='scanNets()'>Сканировать сети</button>"
 "<form method='POST' action='/save'>"
-"<label>Имя сети Wi-Fi (SSID, 2.4 ГГц)</label>"
-"<input name='ssid' maxlength='31' required placeholder='Например: HomeWiFi'>"
+"<label>Имя сети Wi-Fi (SSID)</label>"
+"<input id='ssid' name='ssid' maxlength='31' required placeholder='Введите или выберите выше'>"
 "<label>Пароль (минимум 8 символов)</label>"
 "<input name='pass' type='password' maxlength='63' placeholder='********'>"
 "<button type='submit'>Сохранить и перезагрузить</button>"
-"</form></div></body></html>";
+"</form></div>"
+"<script>"
+"function scanNets(){"
+"var s=document.getElementById('nets');s.innerHTML='<option>Поиск сетей...</option>';"
+"fetch('/scan').then(r=>r.json()).then(arr=>{"
+"s.innerHTML='<option value="">-- Выберите сеть --</option>';"
+"arr.forEach(n=>{var o=document.createElement('option');o.value=n.ssid;o.text=n.ssid+' ('+n.rssi+' dBm)';s.appendChild(o);});"
+"}).catch(()=>{s.innerHTML='<option>Ошибка сканирования</option>';});"
+"}"
+"window.onload=scanNets;"
+"</script></body></html>";
 
-// Декодирование URL-параметров (%20, + и т.д.)
+static void save_wifi_nvs(const char *ssid, const char *pass) {
+    nvs_handle_t nvs;
+    if (nvs_open("wifi_cfg", NVS_READWRITE, &nvs) == ESP_OK) {
+        nvs_set_str(nvs, "ssid", ssid);
+        nvs_set_str(nvs, "pass", pass);
+        nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+}
+
 static void url_decode(char *dst, const char *src, size_t dst_size) {
     size_t i = 0, j = 0;
     while (src[i] && j + 1 < dst_size) {
@@ -66,6 +93,54 @@ static esp_err_t root_get_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
+// Обработчик /scan: возвращает JSON-список точек доступа поблизости
+static esp_err_t scan_get_handler(httpd_req_t *req) {
+    wifi_scan_config_t scan_cfg = { .show_hidden = false };
+    esp_wifi_scan_start(&scan_cfg, true);
+
+    uint16_t ap_count = 0;
+    esp_wifi_scan_get_ap_num(&ap_count);
+    if (ap_count > 15) ap_count = 15;
+
+    wifi_ap_record_t *ap_list = calloc(ap_count ? ap_count : 1, sizeof(wifi_ap_record_t));
+    if (ap_count > 0 && ap_list) {
+        esp_wifi_scan_get_ap_records(&ap_count, ap_list);
+    }
+
+    char *json = malloc(1536);
+    if (!json) {
+        free(ap_list);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    int pos = 0;
+    pos += snprintf(json + pos, 1536 - pos, "[");
+    bool first = true;
+    for (int i = 0; i < ap_count; i++) {
+        if (ap_list[i].ssid[0] == 0) continue;
+        // Экранируем кавычки в SSID
+        char safe_ssid[64] = {0};
+        int k = 0;
+        for (int c = 0; ap_list[i].ssid[c] && k < 60; c++) {
+            if (ap_list[i].ssid[c] == '"' || ap_list[i].ssid[c] == '\\') safe_ssid[k++] = '\\';
+            safe_ssid[k++] = (char)ap_list[i].ssid[c];
+        }
+        pos += snprintf(json + pos, 1536 - pos, "%s{\"ssid\":\"%s\",\"rssi\":%d}",
+                        first ? "" : ",", safe_ssid, ap_list[i].rssi);
+        first = false;
+        if (pos > 1400) break;
+    }
+    snprintf(json + pos, 1536 - pos, "]");
+
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
+
+    free(json);
+    free(ap_list);
+    return ESP_OK;
+}
+
 static esp_err_t save_post_handler(httpd_req_t *req) {
     char buf[256] = {0};
     int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
@@ -82,13 +157,7 @@ static esp_err_t save_post_handler(httpd_req_t *req) {
     url_decode(ssid, raw_ssid, sizeof(ssid));
     url_decode(pass, raw_pass, sizeof(pass));
 
-    nvs_handle_t nvs;
-    if (nvs_open("wifi_cfg", NVS_READWRITE, &nvs) == ESP_OK) {
-        nvs_set_str(nvs, "ssid", ssid);
-        nvs_set_str(nvs, "pass", pass);
-        nvs_commit(nvs);
-        nvs_close(nvs);
-    }
+    save_wifi_nvs(ssid, pass);
 
     const char *ok_page =
         "<html><head><meta charset='utf-8'></head><body style='background:#0f172a;color:#38bdf8;font-family:sans-serif;text-align:center;padding:40px'>"
@@ -106,9 +175,76 @@ static void start_config_webserver(void) {
     httpd_handle_t server = NULL;
     if (httpd_start(&server, &config) == ESP_OK) {
         httpd_uri_t root_uri = { .uri = "/", .method = HTTP_GET, .handler = root_get_handler };
+        httpd_uri_t scan_uri = { .uri = "/scan", .method = HTTP_GET, .handler = scan_get_handler };
         httpd_uri_t save_uri = { .uri = "/save", .method = HTTP_POST, .handler = save_post_handler };
         httpd_register_uri_handler(server, &root_uri);
+        httpd_register_uri_handler(server, &scan_uri);
         httpd_register_uri_handler(server, &save_uri);
+    }
+}
+
+// === CLI-КОНСОЛЬ ЧЕРЕЗ COM-ПОРТ (stdin/stdout) ===
+// Поддерживаемые команды:
+//   wifi <ssid> <password>  - сохранить Wi-Fi и перезагрузить
+//   status                  - показать текущий статус, SSID и IP
+//   portal                  - принудительно включить AP + Web-портал
+//   reboot                  - перезагрузить плату
+static void wifi_cli_task(void *arg) {
+    char line[128];
+    int idx = 0;
+    printf("\r\n[CLI] Ready. Commands: wifi <ssid> <pass> | status | portal | reboot\r\n");
+
+    while (1) {
+        int c = getchar();
+        if (c == EOF) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        if (c == '\r' || c == '\n') {
+            if (idx == 0) continue;
+            line[idx] = '\0';
+            idx = 0;
+            printf("\r\n");
+
+            if (strncmp(line, "wifi ", 5) == 0) {
+                char *p = line + 5;
+                while (*p == ' ') p++;
+                char *space = strchr(p, ' ');
+                if (space) {
+                    *space = '\0';
+                    char *pass = space + 1;
+                    while (*pass == ' ') pass++;
+                    save_wifi_nvs(p, pass);
+                    printf("[CLI] Saved SSID='%s'. Rebooting...\r\n", p);
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                    esp_restart();
+                } else {
+                    save_wifi_nvs(p, "");
+                    printf("[CLI] Saved open SSID='%s'. Rebooting...\r\n", p);
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                    esp_restart();
+                }
+            } else if (strcmp(line, "status") == 0) {
+                printf("[CLI] Saved SSID: '%s' | IP: %s\r\n", s_saved_ssid, s_current_ip);
+            } else if (strcmp(line, "portal") == 0) {
+                printf("[CLI] Clearing SSID and starting Web Portal...\r\n");
+                save_wifi_nvs("", "");
+                vTaskDelay(pdMS_TO_TICKS(300));
+                esp_restart();
+            } else if (strcmp(line, "reboot") == 0) {
+                esp_restart();
+            } else {
+                printf("[CLI] Unknown command. Use: wifi <ssid> <pass> | status | portal | reboot\r\n");
+            }
+        } else if (c == 8 || c == 127) { // Backspace
+            if (idx > 0) {
+                idx--;
+                printf("\b \b");
+            }
+        } else if (idx + 1 < sizeof(line) && isprint(c)) {
+            line[idx++] = (char)c;
+            putchar(c);
+        }
     }
 }
 
@@ -126,7 +262,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
-        ESP_LOGI(TAG, "Connected! IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        snprintf(s_current_ip, sizeof(s_current_ip), IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "Connected! IP: %s", s_current_ip);
         s_retry_num = 0;
         xEventGroupSetBits(s_wifi_ev, WIFI_CONNECTED_BIT);
     }
@@ -135,7 +272,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 static void start_ap_mode(void) {
     ESP_LOGW(TAG, "Starting Setup AP: Wireless-DAP-Setup (192.168.4.1)");
     esp_wifi_stop();
-    esp_wifi_set_mode(WIFI_MODE_AP);
+    // Режим APSTA нужен, чтобы работал сканер /scan при активной точке доступа
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
 
     wifi_config_t ap_cfg = {
         .ap = {
@@ -162,7 +300,9 @@ void wifi_portal_init(void) {
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-    // Настройка кнопки BOOT (GPIO9) для принудительного сброса в режим настройки
+    // Запускаем фоновую CLI-консоль в COM-порту
+    xTaskCreate(wifi_cli_task, "wifi_cli", 3072, NULL, 3, NULL);
+
     gpio_config_t io_conf = {
         .pin_bit_mask = (1ULL << GPIO_NUM_9),
         .mode = GPIO_MODE_INPUT,
@@ -170,21 +310,19 @@ void wifi_portal_init(void) {
     };
     gpio_config(&io_conf);
 
-    char ssid[32] = {0};
     char pass[64] = {0};
     bool has_saved = false;
 
     nvs_handle_t nvs;
     if (nvs_open("wifi_cfg", NVS_READONLY, &nvs) == ESP_OK) {
-        size_t s_len = sizeof(ssid), p_len = sizeof(pass);
-        if (nvs_get_str(nvs, "ssid", ssid, &s_len) == ESP_OK && strlen(ssid) > 0) {
+        size_t s_len = sizeof(s_saved_ssid), p_len = sizeof(pass);
+        if (nvs_get_str(nvs, "ssid", s_saved_ssid, &s_len) == ESP_OK && strlen(s_saved_ssid) > 0) {
             nvs_get_str(nvs, "pass", pass, &p_len);
             has_saved = true;
         }
         nvs_close(nvs);
     }
 
-    // Если при старте зажата кнопка BOOT (GPIO9) или нет сохранённого Wi-Fi — включаем веб-портал
     if (gpio_get_level(GPIO_NUM_9) == 0 || !has_saved) {
         start_ap_mode();
         return;
@@ -194,7 +332,7 @@ void wifi_portal_init(void) {
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL));
 
     wifi_config_t sta_cfg = {0};
-    strncpy((char *)sta_cfg.sta.ssid, ssid, sizeof(sta_cfg.sta.ssid));
+    strncpy((char *)sta_cfg.sta.ssid, s_saved_ssid, sizeof(sta_cfg.sta.ssid));
     strncpy((char *)sta_cfg.sta.password, pass, sizeof(sta_cfg.sta.password));
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
@@ -203,7 +341,6 @@ void wifi_portal_init(void) {
 
     EventBits_t bits = xEventGroupWaitBits(s_wifi_ev, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
     if (!(bits & WIFI_CONNECTED_BIT)) {
-        // Не удалось подключиться за 10 сек -> поднимаем точку доступа для настройки
         start_ap_mode();
     }
 }
