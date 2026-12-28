@@ -47,7 +47,7 @@ static const char INDEX_HTML[] =
 ".btn-sec{background:#1f6feb;margin-top:6px}"
 ".btn-sec:hover{background:#388bfd}"
 ".btn-warn{background:#9e6a03;margin-top:6px}"
-".btn-warn:hover{background:#bb8009}"
+".btn-warn:hover{background:#bb09}"
 ".row{display:flex;gap:8px}"
 "table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}"
 "th,td{border:1px solid #30363d;padding:6px 8px;text-align:left}"
@@ -88,7 +88,7 @@ static const char INDEX_HTML[] =
 "<option value='1'>STM32F1-F3 / GD32F1-F3 / APM32 / AT32 (256-512 КБ, 16-bit)</option>"
 "<option value='2'>Nationstech N32G45x / N32G43x / N32L40x (32-bit)</option>"
 "</select>"
-"<label>Файл прошивки целевого МК (.bin, адрес 0x08000000):</label>"
+"<label>Файл прошивки целевого МК (.bin, адрес 0x000000):</label>"
 "<input type='file' id='tfw' accept='.bin'>"
 "<button type='button' onclick='flashTarget()'>Стереть и прошить целевой МК</button>"
 "<div id='swd_st'></div>"
@@ -322,7 +322,7 @@ static esp_err_t swd_probe_get_handler(httpd_req_t *req) {
             HTTPD_RESP_USE_STRLEN);
     }
 
-    char flash_str[80];
+    char flash_str[128];
     if (info.rdp_locked) {
         strcpy(flash_str, "<span style='color:#f85149'>Заблокировано (RDP) или нестандартный адрес</span>");
     } else {
