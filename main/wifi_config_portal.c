@@ -415,8 +415,9 @@ void wifi_portal_init(void) {
     } else {
         esp_wifi_set_mode(WIFI_MODE_STA);
         wifi_config_t sta_cfg = {0};
-        strncpy((char *)sta_cfg.sta.ssid, s_saved_ssid, sizeof(sta_cfg.sta.ssid) - 1);
-        strncpy((char *)sta_cfg.sta.password, s_saved_pass, sizeof(sta_cfg.sta.password) - 1);
+        memcpy(sta_cfg.sta.ssid, s_saved_ssid, sizeof(sta_cfg.sta.ssid) - 1);
+        memcpy(sta_cfg.sta.password, s_saved_pass, sizeof(sta_cfg.sta.password) - 1);
+
         esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
         esp_wifi_start();
 
