@@ -1,4 +1,6 @@
 #include "main/wifi_config_portal.h"
+#include "main/swd_flasher.h"
+#include "main/rtt_telnet.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -17,10 +19,6 @@
 #include "esp_ota_ops.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
-#include "main/swd_flasher.h"
-#include "main/rtt_telnet.h"
-
-
 
 static const char *TAG = "WIFI_PORTAL";
 #define BOOT_BTN_GPIO       GPIO_NUM_9
@@ -33,6 +31,7 @@ static char s_saved_ssid[33] = {0};
 static char s_saved_pass[65] = {0};
 static char s_current_ip[20] = "192.168.4.1";
 static bool s_is_ap_mode = false;
+
 static const char INDEX_HTML[] =
 "<!DOCTYPE html><html><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -155,7 +154,6 @@ static const char INDEX_HTML[] =
 "</script></body></html>";
 
 
-
 static void url_decode(char *dst, const char *src) {
     char a, b;
     while (*src) {
@@ -226,7 +224,6 @@ static esp_err_t scan_get_handler(httpd_req_t *req) {
     free(json);
     return res;
 }
-
 
 static esp_err_t save_post_handler(httpd_req_t *req) {
     char buf[256] = {0};
@@ -325,7 +322,7 @@ static esp_err_t swd_probe_get_handler(httpd_req_t *req) {
             HTTPD_RESP_USE_STRLEN);
     }
 
-    char flash_str[48];
+    char flash_str[80];
     if (info.rdp_locked) {
         strcpy(flash_str, "<span style='color:#f85149'>Заблокировано (RDP) или нестандартный адрес</span>");
     } else {
@@ -353,6 +350,17 @@ static esp_err_t swd_probe_get_handler(httpd_req_t *req) {
     return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
 }
 
+static esp_err_t swd_reset_get_handler(httpd_req_t *req) {
+    if (g_swd_mutex) xSemaphoreTake(g_swd_mutex, portMAX_DELAY);
+    gpio_reset_pin(GPIO_NUM_5);
+    gpio_set_direction(GPIO_NUM_5, GPIO_MODE_OUTPUT);
+    gpio_set_level(GPIO_NUM_5, 0);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    gpio_set_level(GPIO_NUM_5, 1);
+    gpio_set_direction(GPIO_NUM_5, GPIO_MODE_INPUT);
+    if (g_swd_mutex) xSemaphoreGive(g_swd_mutex);
+    return httpd_resp_send(req, "Аппаратный сброс (nRESET / IO5) выполнен!", HTTPD_RESP_USE_STRLEN);
+}
 
 static esp_err_t swd_flash_post_handler(httpd_req_t *req) {
     char q[32] = {0};
@@ -406,7 +414,6 @@ static esp_err_t swd_flash_post_handler(httpd_req_t *req) {
     return httpd_resp_send(req, done_msg, HTTPD_RESP_USE_STRLEN);
 }
 
-
 static void start_webserver(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 6144;
@@ -431,7 +438,6 @@ static void start_webserver(void) {
         ESP_LOGI(TAG, "Web interface started on http://%s/", s_current_ip);
     }
 }
-
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
@@ -602,7 +608,6 @@ void wifi_portal_init(void) {
         wifi_config_t sta_cfg = {0};
         memcpy(sta_cfg.sta.ssid, s_saved_ssid, sizeof(sta_cfg.sta.ssid) - 1);
         memcpy(sta_cfg.sta.password, s_saved_pass, sizeof(sta_cfg.sta.password) - 1);
-
         esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
         esp_wifi_start();
 
@@ -616,17 +621,3 @@ void wifi_portal_init(void) {
 
     start_webserver();
 }
-
-
-static esp_err_t swd_reset_get_handler(httpd_req_t *req) {
-    if (g_swd_mutex) xSemaphoreTake(g_swd_mutex, portMAX_DELAY);
-    gpio_reset_pin(GPIO_NUM_5);
-    gpio_set_direction(GPIO_NUM_5, GPIO_MODE_OUTPUT);
-    gpio_set_level(GPIO_NUM_5, 0);
-    vTaskDelay(pdMS_TO_TICKS(50));
-    gpio_set_level(GPIO_NUM_5, 1);
-    gpio_set_direction(GPIO_NUM_5, GPIO_MODE_INPUT); // Возвращаем в Z-состояние
-    if (g_swd_mutex) xSemaphoreGive(g_swd_mutex);
-    return httpd_resp_send(req, "Аппаратный сброс (nRESET / IO5) выполнен!", HTTPD_RESP_USE_STRLEN);
-}
-
