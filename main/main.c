@@ -20,6 +20,8 @@
 #include "main/wifi_configuration.h"
 #include "main/wifi_handle.h"
 
+#include "main/wifi_config_portal.h"  /// add WiFi configs
+
 #include "components/corsacOTA/src/corsacOTA.h"
 
 #include "freertos/FreeRTOS.h"
@@ -106,7 +108,8 @@ void app_main() {
 #if (USE_UART_BRIDGE == 1)
     uart_bridge_init();
 #endif
-    wifi_init();
+   // wifi_init();
+   wifi_portal_init();
     DAP_Setup();
     timer_init();
 
