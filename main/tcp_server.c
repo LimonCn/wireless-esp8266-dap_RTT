@@ -34,6 +34,10 @@
 #include "lwip/sys.h"
 #include <lwip/netdb.h>
 
+// >>> ДОБАВИТЬ ЭТУ СТРОКУ >>>
+#include "main/rtt_telnet.h"
+// <<< КОНЕЦ ВСТАВКИ <<<
+
 extern TaskHandle_t kDAPTaskHandle;
 extern int kRestartDAPHandle;
 
@@ -132,7 +136,14 @@ void tcp_server_task(void *pvParameters)
             header = ntohl(header);
 
             if (header == EL_LINK_IDENTIFIER) {
+
+                 // >>> ДОБАВИТЬ БЛОКИРОВКУ НА ВРЕМЯ СЕССИИ ELAPHURELINK >>>
+                if (g_swd_mutex) xSemaphoreTake(g_swd_mutex, portMAX_DELAY);
                 el_dap_work(tcp_rx_buffer, sizeof(tcp_rx_buffer));
+                if (g_swd_mutex) xSemaphoreGive(g_swd_mutex);
+                // <<< КОНЕЦ ВСТАВКИ <<<
+                
+               // el_dap_work(tcp_rx_buffer, sizeof(tcp_rx_buffer));
             } else if ((header & 0xFFFF) == 0x8003 ||
                        (header & 0xFFFF) == 0x8005) { // usbip OP_REQ_DEVLIST/OP_REQ_IMPORT
                 if ((header & 0xFFFF) == 0x8005)
