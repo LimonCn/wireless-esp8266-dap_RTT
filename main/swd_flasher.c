@@ -159,12 +159,72 @@ static bool flash_wait_ready(uint32_t timeout_ms) {
     }
 }
 
-bool swd_flasher_probe(uint32_t *out_dpidr) {
-    if (g_swd_mutex) xSemaphoreTake(g_swd_mutex, portMAX_DELAY);
-    bool ok = swd_connect_and_halt(out_dpidr, false);
-    if (g_swd_mutex) xSemaphoreGive(g_swd_mutex);
-    return ok;
+static void decode_core_and_family(swd_target_info_t *info) {
+    // 1. Декодируем ядро ARM по полю PartNo (биты [15:4]) регистра CPUID (0xE000ED00)
+    uint32_t partno = (info->cpuid >> 4) & 0xFFFU;
+    switch (partno) {
+        case 0xC20: strcpy(info->core_name, "ARM Cortex-M0"); break;
+        case 0xC60: strcpy(info->core_name, "ARM Cortex-M0+"); break;
+        case 0xC23: strcpy(info->core_name, "ARM Cortex-M3"); break;
+        case 0xC24: strcpy(info->core_name, "ARM Cortex-M4"); break;
+        case 0xC27: strcpy(info->core_name, "ARM Cortex-M7"); break;
+        case 0xD21: strcpy(info->core_name, "ARM Cortex-M33"); break;
+        default:    snprintf(info->core_name, sizeof(info->core_name), "ARM (0x%03lX)", (unsigned long)partno); break;
+    }
+
+    // 2. Определяем семейство по DEV_ID (биты [11:0] DBGMCU_IDCODE)
+    uint32_t dev_id = info->dbgmcu_id & 0xFFFU;
+    if (dev_id == 0x410 || dev_id == 0x412 || dev_id == 0x418) {
+        strcpy(info->family_hint, "STM32F1 / GD32F1 / APM32F1 / HK32F1 (Page 1KB)");
+    } else if (dev_id == 0x414 || dev_id == 0x430) {
+        strcpy(info->family_hint, "STM32F1 / GD32F1-F3 High-Density (Page 2KB)");
+    } else if (dev_id == 0x440 || dev_id == 0x444 || dev_id == 0x445) {
+        strcpy(info->family_hint, "STM32F0 / GD32F1x0 / APM32F0 / HK32F0 (Page 1KB)");
+    } else if (dev_id == 0x422 || dev_id == 0x438 || dev_id == 0x446) {
+        strcpy(info->family_hint, "STM32F3 / GD32F30x (Page 2KB)");
+    } else if ((info->dbgmcu_id & 0xFFFF0000UL) == 0x70030000UL || (info->dbgmcu_id & 0xFFFF0000UL) == 0x70040000UL) {
+        strcpy(info->family_hint, "Artery AT32F4xx (0x40022000)");
+    } else if (dev_id == 0x413 || dev_id == 0x419 || dev_id == 0x423 || dev_id == 0x431) {
+        strcpy(info->family_hint, "STM32F4 / GD32F4 / APM32F4 (Sector Erase)");
+    } else {
+        strcpy(info->family_hint, "Совместимый Cortex-M (проверьте Flash KB)");
+    }
 }
+
+bool swd_flasher_probe(swd_target_info_t *info) {
+    memset(info, 0, sizeof(*info));
+    if (g_swd_mutex) xSemaphoreTake(g_swd_mutex, portMAX_DELAY);
+
+    if (!swd_connect_and_halt(&info->dpidr, false)) {
+        if (g_swd_mutex) xSemaphoreGive(g_swd_mutex);
+        return false;
+    }
+
+    info->connected = true;
+
+    // Читаем CPUID (0xE000ED00) — доступен всегда при подключении по SWD
+    mem_read_u32(0xE000ED00UL, &info->cpuid);
+
+    // Читаем DBGMCU_IDCODE (0xE0042000 для M3/M4, 0x40015800 для M0/M0+)
+    uint32_t partno = (info->cpuid >> 4) & 0xFFFU;
+    uint32_t id_addr = (partno == 0xC20 || partno == 0xC60) ? 0x40015800UL : 0xE0042000UL;
+    mem_read_u32(id_addr, &info->dbgmcu_id);
+
+    // Читаем заводской размер Flash (0x1FFFF7E0 для F1/F3/GD32/AT32, 0x1FFFF7CC для F0)
+    uint32_t fsize_raw = 0;
+    uint32_t fsize_addr = (partno == 0xC20 || partno == 0xC60) ? 0x1FFFF7CCUL : 0x1FFFF7E0UL;
+    if (!mem_read_u32(fsize_addr, &fsize_raw) || (fsize_raw & 0xFFFFU) == 0 || (fsize_raw & 0xFFFFU) == 0xFFFFU) {
+        info->rdp_locked = true;
+    } else {
+        info->flash_kb = (uint16_t)(fsize_raw & 0xFFFFU);
+    }
+
+    decode_core_and_family(info);
+
+    if (g_swd_mutex) xSemaphoreGive(g_swd_mutex);
+    return true;
+}
+
 
 bool swd_flasher_begin(swd_flash_ctx_t *ctx, swd_flash_profile_t profile, uint32_t total_size) {
     memset(ctx, 0, sizeof(*ctx));
