@@ -1,5 +1,6 @@
 name: build
 on:
+    workflow_dispatch:   # <-- ДОБАВЬТЕ ЭТУ СТРОКУ (строго с тем же отступом, что и push)
     push:
       paths-ignore:
       - '**.md'
