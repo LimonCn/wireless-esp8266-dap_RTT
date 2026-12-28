@@ -302,15 +302,44 @@ static esp_err_t ota_post_handler(httpd_req_t *req) {
 
 
 static esp_err_t swd_probe_get_handler(httpd_req_t *req) {
-    uint32_t dpidr = 0;
-    char resp[80];
-    if (swd_flasher_probe(&dpidr)) {
-        snprintf(resp, sizeof(resp), "Чип обнаружен! DPIDR = 0x%08lX", (unsigned long)dpidr);
-    } else {
-        snprintf(resp, sizeof(resp), "Нет ответа по SWD (проверьте IO6/IO7/GND/питание)");
+    swd_target_info_t info;
+    char resp[640];
+    httpd_resp_set_type(req, "text/html");
+
+    if (!swd_flasher_probe(&info)) {
+        return httpd_resp_send(req,
+            "<div style='color:#f85149;margin-top:8px'><b>Нет ответа по SWD!</b> Проверьте IO6 (SWCLK), IO7 (SWDIO), GND и питание 3.3 В целевой платы.</div>",
+            HTTPD_RESP_USE_STRLEN);
     }
+
+    char flash_str[48];
+    if (info.rdp_locked) {
+        strcpy(flash_str, "<span style='color:#f85149'>Заблокировано (RDP) или нестандартный адрес</span>");
+    } else {
+        snprintf(flash_str, sizeof(flash_str), "<b>%u КБ</b> (рекомендуется профиль: %s)",
+                 info.flash_kb, (info.flash_kb >= 256) ? "2KB" : "1KB");
+    }
+
+    snprintf(resp, sizeof(resp),
+        "<table style='margin-top:8px'>"
+        "<tr><th colspan='2' style='color:#3fb950'>Связь по SWD установлена</th></tr>"
+        "<tr><td>Ядро ARM</td><td><b>%s</b></td></tr>"
+        "<tr><td>DPIDR (SWD ID)</td><td><code>0x%08lX</code></td></tr>"
+        "<tr><td>CPUID</td><td><code>0x%08lX</code></td></tr>"
+        "<tr><td>DBGMCU IDCODE</td><td><code>0x%08lX</code></td></tr>"
+        "<tr><td>Объём Flash</td><td>%s</td></tr>"
+        "<tr><td>Семейство</td><td>%s</td></tr>"
+        "</table>",
+        info.core_name,
+        (unsigned long)info.dpidr,
+        (unsigned long)info.cpuid,
+        (unsigned long)info.dbgmcu_id,
+        flash_str,
+        info.family_hint);
+
     return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
 }
+
 
 static esp_err_t swd_flash_post_handler(httpd_req_t *req) {
     char q[32] = {0};
