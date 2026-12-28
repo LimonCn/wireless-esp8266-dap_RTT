@@ -33,6 +33,11 @@
 #include "lwip/sys.h"
 #include <lwip/netdb.h>
 
+
+// >>> ДОБАВИТЬ ЭТУ СТРОКУ >>>
+#include "main/rtt_telnet.h"
+// <<< КОНЕЦ ВСТАВКИ <<<
+
 #if ((USE_MDNS == 1) || defined(CONFIG_USE_OTA))
     #define DAP_BUFFER_NUM 10
 #else
@@ -227,7 +232,14 @@ void DAP_Thread(void *argument)
                 item->buf[0] = ID_DAP_ExecuteCommands;
             }
 
+           // resLength = DAP_ProcessCommand((uint8_t *)item->buf, (uint8_t *)DAPDataProcessed.buf); // use first 4 byte to save length
+
+                       // >>> ДОБАВИТЬ ЗАХВАТ МЬЮТЕКСА ПЕРЕД DAP_ProcessCommand >>>
+            if (g_swd_mutex) xSemaphoreTake(g_swd_mutex, portMAX_DELAY);
             resLength = DAP_ProcessCommand((uint8_t *)item->buf, (uint8_t *)DAPDataProcessed.buf); // use first 4 byte to save length
+            if (g_swd_mutex) xSemaphoreGive(g_swd_mutex);
+            // <<< КОНЕЦ ВСТАВКИ <<<
+            
             resLength &= 0xFFFF;                                                                   // res length in lower 16 bits
 
             vRingbufferReturnItem(dap_dataIN_handle, (void *)item); // process done.
